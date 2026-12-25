@@ -1,0 +1,4 @@
+interface:
+  display_name: "短视频拆解与选题"
+  short_description: "从公开作品核对选题出处、封面、口播与换画面时机，留下可实拍的新题"
+  default_prompt: "用 $creator-breakdown 拆解我指定账号的近期作品，从第一手证据出发，给我设计三个能自己验证的选题。"
