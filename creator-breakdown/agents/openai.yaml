@@ -1,4 +1,4 @@
 interface:
   display_name: "短视频拆解与选题"
-  short_description: "从公开作品核对选题出处、封面、口播与换画面时机，留下可实拍的新题"
-  default_prompt: "用 $creator-breakdown 拆解我指定账号的近期作品，从第一手证据出发，给我设计三个能自己验证的选题。"
+  short_description: "先在抖音核对博主和发布者，播放原片，按时间拆解动效和口播"
+  default_prompt: "请用 $creator-breakdown 带我调研。没有目标先只问我想研究哪位博主，推荐我发抖音主页。已经给了目标就直接打开抖音核对主页和发布者，重名先让我选。实际播放原片，给时间码和动效前中后，不能打开或播放就说明缺口。"

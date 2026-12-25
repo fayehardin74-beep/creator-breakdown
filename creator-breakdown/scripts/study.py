@@ -85,7 +85,57 @@ def tc(n):
     return f'{m//60000:02d}:{m//1000%60:02d}.{m%1000:03d}'
 def per_category(rows,field):
     return [{'项目':k,'条数':n} for k,n in Counter(q[field]or'未归类' for q in rows).most_common()]
-def review(path,creator,target,cutoff):
+def douyin_link(raw):
+    try:
+        host=(urlsplit(raw).hostname or '').lower().rstrip('.')
+    except ValueError:
+        return False
+    return any(host==d or host.endswith('.'+d) for d in ('douyin.com','iesdouyin.com'))
+
+def douyin_id(raw,kind):
+    """Accept only an opened public profile or video permalink, never a search or short link."""
+    clean=address(raw)
+    z=urlsplit(clean)
+    if z.hostname not in ('douyin.com','www.douyin.com'):
+        return ''
+    pattern=r'/user/([a-zA-Z0-9_.-]+)' if kind=='user' else r'/video/([0-9]+)'
+    found=re.fullmatch(pattern,z.path)
+    return found[1] if found and found[1] not in ('.','..') else ''
+
+def check_douyin(work,items,profile_id,length,fail):
+    ident=work['作品ID']
+    if not profile_id:
+        fail(ident,'请先在抖音确认目标主页，复核时用 --douyin-profile 传入实际主页地址。')
+    if douyin_id(work['链接'],'video')!=ident:
+        fail(ident,'抖音视频需提供独立原片链接，作品 ID 应与 /video/ 后的数字一致。')
+    owners=[z for z in items if z['类型']=='主页']
+    if len(owners)!=1:
+        fail(ident,'需且仅需一行「主页」，先从本条作品的发布者点回主页核对。')
+    else:
+        owner=owners[0]
+        back=douyin_id(owner['链接'],'user')
+        if owner['话意']!=work['账号'] or not back or (profile_id and back!=profile_id):
+            fail(ident,'本条发布者回链或账号与目标不符，请重新在抖音核对。')
+        if not re.fullmatch(r'0+(?:\.0+)?',owner['时间秒']):
+            fail(ident,'主页登记的时间秒请填 0。')
+    moments=set()
+    for z in items:
+        if z['类型'] not in ('画面','复听'):
+            continue
+        if douyin_id(z['链接'],'video')!=ident:
+            fail(ident,'画面和复听证据必须链接到同一条抖音原片。')
+            continue
+        if z['类型']=='画面':
+            try:
+                t=num(z['时间秒'])
+                if t<length:
+                    moments.add(t)
+            except (ValueError,OverflowError):
+                pass  # The general evidence check reports invalid timecodes.
+    if len(moments)<2:
+        fail(ident,'仅封面或单个时刻不足以核对播放，请补两个不同时间的实际画面。')
+
+def review(path,creator,target,cutoff,profile=""):
     target=int(target)
     if target<1 or target>100000:raise ValueError('样本量无效。')
     bound=instant(cutoff)
@@ -127,6 +177,11 @@ def review(path,creator,target,cutoff):
             i=z['作品ID']
             if i in chosen:group[i].append(z)
             elif i not in table and not any(a==i for a,b in ignored):fail(i,f'{typ}.csv 第 {j} 行没有对应作品。')
+    strict=bool(profile) or any(douyin_link(q['链接']) for q in main+extra) or any(
+        z['类型']=='主页' and douyin_link(z['链接']) for i in chosen for z in proof[i])
+    profile_id=douyin_id(profile,'user') if strict else ''
+    if strict and not profile_id:
+        errors.append(('目标主页','请在抖音打开目标主页，用 --douyin-profile 指定完整的 /user/ 主页地址。'))
     durations={};segments={};lengths={};med={};counts={}
     for q in main+extra:
         i=q['作品ID']
@@ -157,14 +212,16 @@ def review(path,creator,target,cutoff):
                 if t>=length:raise ValueError
             except (ValueError,OverflowError):fail(i,'证据定位时间无效或超出片长。')
             specific=address(z['链接'])
-            if typ not in ('画面','复听','外部','自述','实测','推断') or not z['边界'] or not z['画面或听感'] or (typ=='画面'and not z['话意']) or (z['链接']and not specific) or (typ in ('外部','自述')and not specific):fail(i,'证据的说法、具体动作、类别、链接或限制需复核。')
+            if typ not in ('主页','画面','复听','外部','自述','实测','推断') or not z['边界'] or not z['画面或听感'] or (typ=='画面'and not z['话意']) or (z['链接']and not specific) or (typ in ('外部','自述','主页')and not specific):fail(i,'证据的说法、具体动作、类别、链接或限制需复核。')
             kinds[typ]+=1
         if not kinds['画面'] or not kinds['复听']:fail(i,'缺画面证据或复听位置。')
+        if strict:
+            check_douyin(q,proof[i],profile_id,length,fail)
         counts[i]=dict(kinds)
     ready=[q for q in main if q['作品ID']not in bad]
     ns=[q['作品ID']for q in ready]
     alltimes=[k for i in ns for k in lengths[i]]
-    return dict(creator=creator,cutoff=cutoff,target=target,ok=not errors,ready=len(ready),errors=errors,dups=dups,ignored=ignored,
+    return dict(creator=creator,douyin=strict,profile=('https://www.douyin.com/user/'+profile_id) if profile_id else '',cutoff=cutoff,target=target,ok=not errors,ready=len(ready),errors=errors,dups=dups,ignored=ignored,
         main=main,extra=extra,segments=segments,proof=proof,med=med,bad=sorted(bad),counts=counts,
         focus=len(alltimes),seconds=round(sum(durations[k] for k in ns),3),
         typical=round(statistics.median(med[i] for i in ns),5)if ns else None,pooled=round(statistics.median(alltimes),5)if ns else None,
@@ -199,6 +256,9 @@ def export(d,out):
           f"目标 {d['target']} 条，候选中选出 {len(d['main'])} 条。其中通过表内检查 {d['ready']} 条。另查 {len(d['extra'])} 条，重复 {len(d['dups'])} 条，排除 {len(d['ignored'])} 条。"]
     if d['demo']:parts.insert(1,'**'+DEMO+'**')
     parts+=['脚本只核对你提供的记录。无法证明主页已翻到底、原链接仍可读、观看记录属实、画面含义正确或来源已获授权。']
+    if d['douyin']:
+        target=src(d['profile']) if d['profile'] else '待核准'
+        parts+=['抖音目标主页　'+target+'。逐片核对发布者回链、原片编号、至少两个画面时点与复听记录。实际播放及特效须回原片复查。']
     if d['errors']:parts+=['## 待核对',table(['位置','缺口'],[(md(i),md(m))for i,m in d['errors']])]
     if d['ready']:
         parts += ['## 统计口径',f"下列数字只覆盖通过表内核对的 {d['ready']} 条主样本。有效片长合计 {d['seconds']} 秒，看点 {d['focus']} 段。",
@@ -225,11 +285,12 @@ def main():
     sub=p.add_subparsers(dest='command',required=True)
     q=sub.add_parser('init',help='生成三张表');q.add_argument('path',type=Path);q.add_argument('--demo',action='store_true')
     q=sub.add_parser('review',help='核验并整理逐片 Markdown');q.add_argument('path',type=Path);q.add_argument('out',type=Path);q.add_argument('--creator',required=True);q.add_argument('--limit',type=int,default=100);q.add_argument('--as-of',required=True,dest='cutoff')
+    q.add_argument('--douyin-profile',default='',help='已核准的抖音 /user/ 主页地址，抖音视频记录必填')
     a=p.parse_args()
     try:
         if a.command=='init':
             init(a.path,a.demo);print('已建立演练表。'if a.demo else'已建立空表。');return 0
-        report=review(a.path,a.creator.strip(),a.limit,a.cutoff)
+        report=review(a.path,a.creator.strip(),a.limit,a.cutoff,a.douyin_profile.strip())
         export(report,a.out)
         print('主样本表内通过 {ready}/{target}，看点 {focus} 段。'.format(**report)+'缺口数 '+str(len(report['errors']))+'。请读 '+str(a.out/'调研复核.md'))
         return 0 if report['ok']else 2
